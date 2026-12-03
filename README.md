@@ -44,6 +44,12 @@ python3 skills/guap-pro/scripts/guap.py pro tasks --format json
 как явный выбор пользователя. Отправка отчётов и другие изменения требуют отдельного
 подтверждения.
 
+### MCP и Алиса AI
+
+[Запуск MCP и добавление личного плагина](integrations/alice/README.md).
+Сервер показывает задания, дедлайны и расписание, только на чтение. По умолчанию
+он работает на вымышленных данных без доступа к кабинету.
+
 ### Тихое продление сессии
 
 Linux/macOS: после отдельного разрешения можно включить восстановление ЛК через
@@ -99,7 +105,7 @@ python3 skills/labflow-guap/scripts/work_profiles.py compile --profile physics -
 ## Разработка
 
 ```bash
-uv run --python 3.11 --with pymupdf python -m unittest discover -s tests -v
+uv run --python 3.11 --with pymupdf --with-requirements integrations/alice/requirements.lock python -m unittest discover -s tests -v
 ```
 
 Проверки сборки PDF используют Typst, PyMuPDF и `pdftotext` из Poppler.

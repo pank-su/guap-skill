@@ -208,14 +208,21 @@ class SessionClient:
         exact_origin(destination)
         return destination
 
-    def fetch_cabinet(self, url, *, legacy_header=None):
+    def fetch_cabinet(self, url, *, legacy_header=None, allow_redirects=True):
         current = url
         for _ in range(6):
             if exact_origin(current) != PRO or not urllib.parse.urlsplit(current).path.startswith('/inside/'):
                 raise SessionError('reauth_required')
             response = self.step(current, cabinet_header=legacy_header)
             if response.status in (301, 302, 303, 307, 308):
-                current = self.redirect(current, response)
+                destination = self.redirect(current, response)
+                if not allow_redirects:
+                    origin = exact_origin(destination)
+                    path = urllib.parse.urlsplit(destination).path
+                    if (origin == PRO and path == '/oauth/login') or (origin == SSO and path == AUTH_PATH):
+                        raise SessionError('reauth_required')
+                    raise SessionError('cabinet_redirect_blocked')
+                current = destination
                 continue
             if response.status in (401, 403):
                 raise SessionError('reauth_required')
