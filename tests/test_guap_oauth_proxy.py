@@ -199,7 +199,9 @@ class OAuthTests(unittest.TestCase):
                             async with ClientSession(read, write) as session:
                                 self.assertEqual((await session.initialize()).serverInfo.name, 'GUAP PRO')
                                 tools = {tool.name for tool in (await session.list_tools()).tools}
-                                self.assertEqual(tools, {'guap_list_tasks', 'guap_get_task', 'guap_schedule'})
+                                self.assertEqual(tools, {'guap_list_tasks', 'guap_get_task', 'guap_schedule',
+                                    'guap_materials', 'guap_subjects', 'guap_get_subject', 'guap_grades',
+                                    'guap_reports', 'guap_notices', 'guap_professors', 'guap_profile'})
                                 data = await session.call_tool('guap_list_tasks', {})
                                 self.assertEqual(data.structuredContent, {'source': 'fixture', 'task': marker})
                 await asyncio.gather(as_student('student-1', 'fixture-one'), as_student('student-2', 'fixture-two'))

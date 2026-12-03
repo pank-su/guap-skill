@@ -228,3 +228,45 @@ class CabinetTests(unittest.TestCase):
                 guap_mcp.main(['--session-dir', str(self.root), '--token-file', 'relative-token'])
             self.assertEqual(exc.exception.code, 2)
             reader.assert_not_called()
+
+    def test_live_catalog_discovers_scoped_read_tools(self):
+        expected = TOOLS | {'guap_materials', 'guap_subjects', 'guap_get_subject', 'guap_grades',
+                            'guap_reports', 'guap_notices', 'guap_professors', 'guap_profile'}
+        with browser_client(guap_mcp.create_app(session_dir=self.root, token=TOKEN)) as client:
+            result = client.post('/mcp', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list', 'params': {}},
+                                 headers=HEADERS | {'Authorization': f'Bearer {TOKEN}'}).json()['result']
+        self.assertEqual({t['name'] for t in result['tools']}, expected)
+        self.assertTrue(all(t['annotations']['readOnlyHint'] for t in result['tools']))
+
+    def test_live_catalog_has_exact_paths_and_projection(self):
+        table = '<table><tr><th>Дисциплина</th><th>Оценка</th><th>Статус</th><th>Ссылка</th></tr><tr><td>Физика</td><td>5</td><td>Проверено</td><td>SENSITIVE</td></tr></table>'
+        profile = '<h3>Пример</h3><h5>Группа: М000</h5><h5>Номер студенческого билета/ зачетной книжки: SENSITIVE</h5>'
+        source = '<a href="/inside/profile/24">Преподаватель</a>'
+        subject = '<div class="card"><a href="/inside/students/subjects/24">Физика</a>' + source + '</div>'
+        materials = '<table><tr><td><a href="/inside/private/SENSITIVE">файл</a></td><td>Физика</td><td>Методичка</td></tr></table>'
+        notice = '<div class="card"><h4>Объявление</h4><p>Текст https://example.test/SENSITIVE</p></div>'
+        cases = [
+            ('guap_materials', {'subject_id': 24, 'page': 2}, '/inside/student/materials?subject=24&perPage=25&page=2', materials, 'Методичка'),
+            ('guap_subjects', {}, '/inside/students/subjects', subject, 'Физика'),
+            ('guap_get_subject', {'subject_id': 24}, '/inside/students/subjects/24', '<h3>Физика</h3>' + table, 'Физика'),
+            ('guap_grades', {'semester': 4}, '/inside/student/marks?semester=4', table, '5'),
+            ('guap_reports', {'page': 3}, '/inside/student/reports?perPage=25&page=3', table, 'Проверено'),
+            ('guap_notices', {}, '/inside/student/notice?perPage=25&page=1', notice, 'Объявление'),
+            ('guap_professors', {'name': 'Иванов'}, '/inside/student/professors?fullname=%D0%98%D0%B2%D0%B0%D0%BD%D0%BE%D0%B2&perPage=25', source, 'Преподаватель'),
+            ('guap_profile', {}, '/inside/profile', profile, 'М000'),
+        ]
+        def load(client):
+            client.jar = CookieJar()
+            client.generation = 'a' * 32
+        for name, params, path, html, expected in cases:
+            with self.subTest(tool=name), patch.object(guap_mcp.SessionClient, 'load', load), \
+                 patch.object(guap_mcp.SessionClient, 'fetch_cabinet', return_value=html) as fetch, \
+                 patch.object(guap_mcp.SessionStore, 'save'):
+                self.grant(self.valid | {'scope': [name]})
+                result = self.invoke(name, params)
+                self.assertFalse(result.get('isError', False), result)
+                fetch.assert_called_once_with('https://pro.guap.ru' + path, allow_redirects=False)
+                data = result['structuredContent']
+                self.assertEqual(data['source'], 'guap-pro')
+                self.assertIn(expected, json.dumps(data, ensure_ascii=False))
+                self.assertNotIn('SENSITIVE', json.dumps(data, ensure_ascii=False))

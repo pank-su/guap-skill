@@ -42,6 +42,10 @@ SCHEDULE = 'guap_schedule'
 TASK_FIELDS = ('id', 'subject_id', 'subject', 'name', 'status', 'type', 'deadline')
 DETAIL_FIELDS = (*TASK_FIELDS, 'semester', 'description', 'allowed_extensions')
 LESSON_FIELDS = ('number', 'lesson', 'time', 'discipline', 'name', 'type', 'room', 'building')
+REPORT_FIELDS = ('number', 'discipline', 'name', 'task', 'type', 'status', 'points', 'mark', 'teacher', 'deadline', 'uploaded_at', 'семестр')
+GRADE_FIELDS = ('subject', 'subject_id', 'semester', 'control_type', 'exam_date', 'credits', *REPORT_FIELDS)
+PROFILE_FIELDS = ('full_name', 'Группа', 'Институт/факультет', 'Специальность', 'Направленность',
+                  'Форма обучения', 'Уровень профессионального образования', 'Статус')
 
 
 def schema(properties, required=()):
@@ -61,6 +65,23 @@ TOOLS = {
     SCHEDULE: ('Показать расписание ГУАП на конкретную дату по московскому времени.', schema({
         'date': {'type': 'string', 'pattern': '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'}}, ('date',))),
 }
+
+
+DEMO_TOOLS = frozenset(TOOLS)
+PAGE = {'page': integer(1, 100)}
+SUBJECT = {'subject_id': integer(1, 2_147_483_647)}
+SEMESTER = {'semester': integer(1, 30)}
+SEARCH = {'name': {'type': 'string', 'minLength': 1, 'maxLength': 100, 'pattern': r'^[^\x00-\x1f\x7f]+$'}}
+TOOLS.update({
+    'guap_materials': ('Показать названия и метаданные учебных материалов; без скачивания и прямых ссылок.', schema(PAGE | SUBJECT | SEMESTER)),
+    'guap_subjects': ('Показать дисциплины, семестры и преподавателей.', schema(PAGE)),
+    'guap_get_subject': ('Показать карточку дисциплины и её задания по ID.', schema(SUBJECT, ('subject_id',))),
+    'guap_grades': ('Показать оценки в личном кабинете, при необходимости по семестру.', schema(SEMESTER | PAGE)),
+    'guap_reports': ('Показать отчёты, сроки, статусы и результаты проверки; без изменения отчётов.', schema(PAGE | SUBJECT | SEMESTER)),
+    'guap_notices': ('Показать объявления из личного кабинета.', schema(PAGE | SUBJECT)),
+    'guap_professors': ('Показать преподавателей или найти по имени.', schema(SEARCH)),
+    'guap_profile': ('Показать учебный профиль: имя, группу, программу и статус. Без номера студенческого билета.', schema({})),
+})
 
 
 class ToolError(Exception):
@@ -163,7 +184,21 @@ def query_for(tool, args):
             'subject': args.get('subject_id', 0), 'perPage': PAGE_SIZE, 'page': args.get('page', 1)})
     if tool == TASK_DETAIL:
         return f'/inside/student/tasks/{args["task_id"]}'
-    return f'/inside/students/classes/schedule/day/{args["date"]}'
+    if tool == SCHEDULE:
+        return f'/inside/students/classes/schedule/day/{args["date"]}'
+    if tool == 'guap_get_subject':
+        return f'/inside/students/subjects/{args["subject_id"]}'
+    paths = {'guap_materials': '/inside/student/materials', 'guap_subjects': '/inside/students/subjects',
+             'guap_grades': '/inside/student/marks', 'guap_reports': '/inside/student/reports',
+             'guap_notices': '/inside/student/notice', 'guap_professors': '/inside/student/professors',
+             'guap_profile': '/inside/profile'}
+    params = {remote: args[local] for local, remote in (('subject_id', 'subject'), ('semester', 'semester'),
+                                                       ('name', 'fullname')) if local in args}
+    if tool in {'guap_materials', 'guap_reports', 'guap_notices'}:
+        params.update(perPage=PAGE_SIZE, page=args.get('page', 1))
+    elif tool == 'guap_professors':
+        params['perPage'] = PAGE_SIZE
+    return paths[tool] + ('?' + urlencode(params) if params else '')
 
 
 def parse_response(tool, args, html):
@@ -174,8 +209,38 @@ def parse_response(tool, args, html):
         if not task['name']:
             raise ToolError('task_not_found')
         return {'task': project(task, DETAIL_FIELDS)}
-    lessons = guap.parse_schedule(html, args['date'])['lessons']
-    return {'date': args['date'], 'lessons': [project(row, LESSON_FIELDS) for row in lessons[:40]]}
+    if tool == SCHEDULE:
+        lessons = guap.parse_schedule(html, args['date'])['lessons']
+        return {'date': args['date'], 'lessons': [project(row, LESSON_FIELDS) for row in lessons[:40]]}
+    if tool == 'guap_get_subject':
+        subject = guap.parse_subject_detail(html, args['subject_id'])
+        if not subject['name']:
+            raise ToolError('subject_not_found')
+        tasks = subject['tasks']
+        return {'subject': project(subject, ('id', 'name')) | {
+            'tasks': [project(row, REPORT_FIELDS) for row in tasks[:PAGE_SIZE]], 'tasks_truncated': len(tasks) > PAGE_SIZE}}
+    if tool == 'guap_profile':
+        return {'profile': project(guap.parse_profile(html), PROFILE_FIELDS)}
+    parsers = {
+        'guap_subjects': (guap.parse_subjects, 'subjects', ('id', 'name', 'type', 'academic_year', 'term')),
+        'guap_materials': (guap.parse_materials, 'materials', ('subject', 'name', 'added_at', 'teacher')),
+        'guap_grades': (guap.parse_marks, 'grades', GRADE_FIELDS),
+        'guap_reports': (guap.parse_reports, 'reports', REPORT_FIELDS),
+        'guap_notices': (guap.parse_notices, 'notices', ('title', 'type', 'body')),
+        'guap_professors': (guap.parse_professors, 'professors', ('id', 'name')),
+    }
+    parser, key, fields = parsers[tool]
+    rows, page = parser(html), args.get('page', 1)
+    server_paged = tool in {'guap_materials', 'guap_reports', 'guap_notices'}
+    offset = 0 if server_paged else (page - 1) * PAGE_SIZE
+    items = []
+    for row in rows[offset:offset + PAGE_SIZE]:
+        item = project(row, fields)
+        if tool == 'guap_subjects':
+            item['teachers'] = [project(teacher, ('id', 'name')) for teacher in row['teachers'][:12]]
+        items.append(item)
+    more = len(rows) >= PAGE_SIZE if server_paged else len(rows) > offset + PAGE_SIZE
+    return {key: items, 'page': page, 'may_have_more': more and page < 100}
 
 
 def cabinet_call(session_dir, tool, args):
@@ -248,13 +313,15 @@ def create_app(*, session_dir=None, token=None, public_host=None):
         return [types.Tool(name=name, description=description, inputSchema=inputs,
                            annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False,
                                                              idempotentHint=True, openWorldHint=True))
-                for name, (description, inputs) in TOOLS.items()]
+                for name, (description, inputs) in TOOLS.items() if session_dir is not None or name in DEMO_TOOLS]
 
     @server.call_tool(validate_input=False)
     async def call_tool(name, arguments):
         try:
             args = arguments_for(name, arguments)
             if session_dir is None:
+                if name not in DEMO_TOOLS:
+                    raise ToolError('unknown_tool')
                 return demo_call(name, args)
             try:
                 slots.acquire_nowait()
